@@ -30,6 +30,7 @@ VENV        := venv
 PYTHON      := $(VENV)/bin/python
 PIP         := $(VENV)/bin/pip
 PYTEST      := $(VENV)/bin/pytest
+UV          := $(shell command -v uv 2>/dev/null)
 DATA_DIR    := data
 DB_FILES    := $(DATA_DIR)/*.db $(DATA_DIR)/*.db-shm $(DATA_DIR)/*.db-wal
 
@@ -84,12 +85,12 @@ init: $(VENV)/bin/activate $(DATA_DIR)/.gitkeep .env
 	@echo "✓ Ready. Edit .env, then run: make update-db && make run"
 
 $(VENV)/bin/activate: requirements.txt
-	@if python3 -m venv $(VENV); then \
+	@if [ -n "$(UV)" ]; then \
+		$(UV) venv --python 3.11 $(VENV); \
+		$(UV) pip install --python $(PYTHON) -r requirements.txt; \
+	elif python3 -m venv $(VENV); then \
 		$(PYTHON) -m pip install --upgrade pip; \
 		$(PIP) install -r requirements.txt; \
-	elif command -v uv >/dev/null 2>&1; then \
-		uv venv --python python3 $(VENV); \
-		uv pip install --python $(PYTHON) -r requirements.txt; \
 	else \
 		echo "❌ Could not create a Python venv. Install python3-venv or uv."; \
 		exit 1; \
@@ -218,12 +219,13 @@ install:
 	sudo mkdir -p $(INSTALL_DIR)/data
 	sudo cp -r admin.py bot.py config.py database.py matcher.py parser.py updater.py \
 	           requirements.txt .env $(INSTALL_DIR)/
-	@if sudo python3 -m venv $(INSTALL_DIR)/venv; then \
+	sudo rm -rf $(INSTALL_DIR)/venv
+	@if [ -n "$(UV)" ]; then \
+		sudo $(UV) venv --python 3.11 $(INSTALL_DIR)/venv; \
+		sudo $(UV) pip install --python $(INSTALL_DIR)/venv/bin/python -r $(INSTALL_DIR)/requirements.txt; \
+	elif sudo python3 -m venv $(INSTALL_DIR)/venv; then \
 		sudo $(INSTALL_DIR)/venv/bin/python -m pip install --upgrade pip; \
 		sudo $(INSTALL_DIR)/venv/bin/pip install -r $(INSTALL_DIR)/requirements.txt; \
-	elif command -v uv >/dev/null 2>&1; then \
-		sudo uv venv --python python3 $(INSTALL_DIR)/venv; \
-		sudo uv pip install --python $(INSTALL_DIR)/venv/bin/python -r $(INSTALL_DIR)/requirements.txt; \
 	else \
 		echo "❌ Could not create a Python venv. Install python3-venv or uv."; \
 		exit 1; \

@@ -108,6 +108,7 @@ def _reload_matcher() -> None:
     if _db is None:
         _db = Database(DB_PATH)
         _db.connect()
+        _db.create_schema()
     _matcher.load_from_db(_db)
 
 
@@ -545,6 +546,7 @@ async def _post_init(application: Application) -> None:
     if _db is None:
         _db = Database(DB_PATH)
         _db.connect()
+        _db.create_schema()
 
     # Expose DB and cache to admin.py handlers via bot_data
     application.bot_data["db"] = _db
