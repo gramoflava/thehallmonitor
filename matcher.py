@@ -11,18 +11,79 @@ from __future__ import annotations
 import logging
 import re
 import sys
+import unicodedata
 from dataclasses import dataclass
 
 logger = logging.getLogger(__name__)
 
 # Must be identical to normalize_url() in parser.py
+_HOMOGLYPHS: dict[str, str] = {
+    "а": "a", "е": "e", "о": "o", "р": "p", "с": "c",
+    "у": "y", "х": "x", "ѕ": "s", "і": "i", "ј": "j",
+    "А": "A", "В": "B", "Е": "E", "К": "K", "М": "M",
+    "Н": "H", "О": "O", "Р": "P", "С": "C", "Т": "T",
+    "У": "Y", "Х": "X",
+}
+_HOMOGLYPH_RE = re.compile("[" + "".join(_HOMOGLYPHS) + "]")
+
+_PLATFORM_DOMAINS: frozenset[str] = frozenset({
+    "t.me", "telegram.me",
+    "youtube.com", "youtu.be",
+    "facebook.com", "fb.com", "fb.me",
+    "instagram.com",
+    "twitter.com", "x.com",
+    "tiktok.com",
+    "vk.com", "vkontakte.ru",
+    "ok.ru",
+    "linkedin.com",
+    "reddit.com",
+    "pinterest.com",
+    "soundcloud.com",
+    "spotify.com",
+    "apple.com", "apps.apple.com",
+    "play.google.com",
+    "patreon.com",
+    "twitch.tv",
+    "discord.com", "discord.gg",
+    "github.com",
+    "medium.com",
+    "wordpress.com",
+    "blogspot.com",
+    "livejournal.com",
+})
+
+def _fix_homoglyphs(s: str) -> str:
+    return _HOMOGLYPH_RE.sub(lambda m: _HOMOGLYPHS[m.group()], s)
+
+def _is_platform_domain(domain: str) -> bool:
+    domain = domain.lower()
+    return domain in _PLATFORM_DOMAINS or any(
+        domain.endswith("." + platform) for platform in _PLATFORM_DOMAINS
+    )
+
+def _prepare_url_scan_text(text: str) -> str:
+    """Normalize URL-shaped text so spaced/zero-width links can be detected."""
+    text = unicodedata.normalize("NFKC", text)
+    text = re.sub(r"[\u200b\u200c\u200d\ufeff]", "", text)
+    text = _fix_homoglyphs(text)
+    # "t . me / chan" and "https : / / youtube . com / @x" are common in
+    # badly formatted sources/messages. Compact only for URL scanning; text and
+    # handle matching still use the original message to avoid broadening names.
+    return re.sub(r"\s*([./:?=&_-])\s*", r"\1", text)
+
 def normalize_url(url: str) -> str:
+    url = unicodedata.normalize("NFKC", url)
+    url = re.sub(r"[\u200b\u200c\u200d\ufeff]", "", url)
     url = url.strip().lower()
     url = re.sub(r"^https?://", "", url)
     url = re.sub(r"^ftp://", "", url)
     url = re.sub(r"^www\.", "", url)
+    url = re.sub(r"\s*([./:?=&_-])\s*", r"\1", url)
     url = url.rstrip("/.,;:)\"'")
     url = re.sub(r"\s+", "", url)
+    url = _fix_homoglyphs(url)
+    url = re.sub(r"^telegram\.me/", "t.me/", url)
+    url = re.sub(r"^t\.me/@", "t.me/", url)
     return url
 
 
@@ -79,6 +140,7 @@ class Matcher:
             return []
 
         text = text[:4096]  # Telegram hard message limit
+        url_scan_text = _prepare_url_scan_text(text)
         results: list[MatchResult] = []
         seen: set[tuple[str, str]] = set()
 
@@ -90,37 +152,51 @@ class Matcher:
 
         # ── 1. Full http/https URLs ──────────────────────────────────────────
         _http_re = re.compile(r"https?://[^\s,;\)\]\"\'<>]+", re.IGNORECASE)
-        for m in _http_re.finditer(text):
+        for m in _http_re.finditer(url_scan_text):
             raw = m.group().rstrip(".,;)\"'")
             norm = normalize_url(raw)
             if norm in self.urls:
                 add("url", norm, raw)
             domain = norm.split("/")[0]
-            if domain in self.domains:
+            if domain in self.domains and not _is_platform_domain(domain):
                 add("domain", domain, raw)
 
         # ── 2. t.me/ bare links (no scheme) ─────────────────────────────────
         _tme_re = re.compile(r"\bt\.me/@?([a-zA-Z0-9_]{3,})", re.IGNORECASE)
-        for m in _tme_re.finditer(text):
+        for m in _tme_re.finditer(url_scan_text):
             handle_part = m.group(1).lower()
             norm = "t.me/" + handle_part
             if norm in self.urls:
                 add("url", norm, m.group())
-            if "t.me" in self.domains:
-                add("domain", "t.me", m.group())
 
         # ── 3. youtube.com/ bare links ───────────────────────────────────────
         _yt_re = re.compile(
             r"\b(?:www\.)?youtube\.com/[^\s,;\)\]\"\'<>]+", re.IGNORECASE
         )
-        for m in _yt_re.finditer(text):
+        for m in _yt_re.finditer(url_scan_text):
             norm = normalize_url(m.group())
             if norm in self.urls:
                 add("url", norm, m.group())
-            if "youtube.com" in self.domains:
-                add("domain", "youtube.com", m.group())
+            domain = norm.split("/")[0]
+            if domain in self.domains and not _is_platform_domain(domain):
+                add("domain", domain, m.group())
 
-        # ── 4. @handles ──────────────────────────────────────────────────────
+        # ── 4. Bare domain URLs (no scheme): facebook.com/page, instagram.com/x ──
+        _bare_re = re.compile(
+            r"(?<![/@\w.-])(?:www\.)?([a-zA-Z0-9](?:[a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?"
+            r"(?:\.[a-zA-Z]{2,})+)"
+            r"(/[^\s,;\)\]\"\'<>]*)?",
+            re.IGNORECASE,
+        )
+        for m in _bare_re.finditer(url_scan_text):
+            norm = normalize_url(m.group())
+            if norm in self.urls:
+                add("url", norm, m.group())
+            domain = norm.split("/")[0].split("?")[0]
+            if domain in self.domains and not _is_platform_domain(domain):
+                add("domain", domain, m.group())
+
+        # ── 5. @handles ──────────────────────────────────────────────────────
         _handle_re = re.compile(r"@([a-zA-Z][a-zA-Z0-9_]{3,})")
         for m in _handle_re.finditer(text):
             handle = "@" + m.group(1).lower()
@@ -169,6 +245,7 @@ def _cli_main() -> None:
     text = " ".join(sys.argv[1:])
 
     with Database(DB_PATH) as db:
+        db.create_schema()
         last_updated = db.get_metadata("last_updated")
         if not last_updated:
             print("ERROR: Database is empty. Run 'python updater.py' first.")

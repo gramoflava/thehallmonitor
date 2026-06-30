@@ -49,14 +49,14 @@ def test_cell_http_url():
     tokens = parse_cell_to_tokens("https://t.me/weedsmokers")
     tt = _types_tokens(tokens)
     assert ("url", "t.me/weedsmokers") in tt
-    assert ("domain", "t.me") in tt
+    assert ("domain", "t.me") not in tt
 
 
 def test_cell_bare_tme():
     tokens = parse_cell_to_tokens("t.me/weedsmokers")
     tt = _types_tokens(tokens)
     assert ("url", "t.me/weedsmokers") in tt
-    assert ("domain", "t.me") in tt
+    assert ("domain", "t.me") not in tt
 
 
 def test_cell_tme_with_at_in_path():
@@ -158,3 +158,24 @@ def test_cell_full_url_plus_handle():
     tt = _types_tokens(tokens)
     assert ("url", "t.me/weedsmokers") in tt
     assert ("handle", "@weedsmokers") in tt
+
+
+def test_cell_spaced_tme_url():
+    tokens = parse_cell_to_tokens("t . me / weedsmokers")
+    tt = _types_tokens(tokens)
+    assert ("url", "t.me/weedsmokers") in tt
+    assert ("domain", "t.me") not in tt
+
+
+def test_cell_telegram_me_alias():
+    tokens = parse_cell_to_tokens("telegram.me/weedsmokers")
+    tt = _types_tokens(tokens)
+    assert ("url", "t.me/weedsmokers") in tt
+    assert ("domain", "telegram.me") not in tt
+
+
+def test_cell_spaced_facebook_specific_url_no_domain():
+    tokens = parse_cell_to_tokens("facebook . com / specific.page")
+    tt = _types_tokens(tokens)
+    assert ("url", "facebook.com/specific.page") in tt
+    assert ("domain", "facebook.com") not in tt

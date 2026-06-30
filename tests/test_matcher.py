@@ -12,8 +12,10 @@ def matcher():
         # URLs
         ("https://t.me/weedsmokers", "t.me/weedsmokers", "url"),
         ("https://t.me/some_banned", "t.me/some_banned", "url"),
-        # Domains
+        # Domains. Platform routing domains may appear in old DBs, but matcher
+        # must not use them as blanket bans.
         ("t.me", "t.me", "domain"),
+        ("youtube.com", "youtube.com", "domain"),
         ("badsite.example", "badsite.example", "domain"),
         # Handles
         ("@weedsmokers raw", "@weedsmokers", "handle"),
@@ -58,9 +60,10 @@ def test_bare_tme_link(matcher):
     assert any(x.token_type == "url" for x in r)
 
 
-def test_domain_match_via_url(matcher):
+def test_platform_domain_does_not_blanket_match_tme(matcher):
     r = matcher.check_message("Check https://t.me/somethingelse")
-    assert any(x.token_type == "domain" and x.token == "t.me" for x in r)
+    assert not any(x.token_type == "domain" and x.token == "t.me" for x in r)
+    assert not any(x.token_type == "url" for x in r)
 
 
 def test_non_platform_domain_match(matcher):
@@ -163,3 +166,27 @@ def test_tme_with_at_in_path(matcher):
     # t.me/@weedsmokers (@ in path) should still match t.me/weedsmokers URL
     r = matcher.check_message("See t.me/@weedsmokers")
     assert any(x.token_type == "url" and "weedsmokers" in x.token for x in r)
+
+
+def test_spaced_tme_link_matches_exact_url(matcher):
+    r = matcher.check_message("See t . me / weedsmokers")
+    assert any(x.token_type == "url" and x.token == "t.me/weedsmokers" for x in r)
+
+
+def test_telegram_me_alias_matches_tme_url(matcher):
+    r = matcher.check_message("See telegram.me/weedsmokers")
+    assert any(x.token_type == "url" and x.token == "t.me/weedsmokers" for x in r)
+
+
+def test_spaced_unknown_tme_link_does_not_match_platform_domain(matcher):
+    r = matcher.check_message("See t . me / totally_random")
+    assert r == []
+
+
+def test_bare_facebook_specific_url_match_without_blanket_domain(matcher):
+    matcher.urls.add("facebook.com/specific.page")
+    matcher.domains.add("facebook.com")  # should still not blanket-match others
+    hit = matcher.check_message("facebook . com / specific.page")
+    miss = matcher.check_message("facebook.com/normal.friend")
+    assert any(x.token_type == "url" and x.token == "facebook.com/specific.page" for x in hit)
+    assert miss == []

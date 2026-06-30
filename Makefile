@@ -84,9 +84,16 @@ init: $(VENV)/bin/activate $(DATA_DIR)/.gitkeep .env
 	@echo "✓ Ready. Edit .env, then run: make update-db && make run"
 
 $(VENV)/bin/activate: requirements.txt
-	python3 -m venv $(VENV)
-	$(PIP) install --upgrade pip
-	$(PIP) install -r requirements.txt
+	@if python3 -m venv $(VENV); then \
+		$(PYTHON) -m pip install --upgrade pip; \
+		$(PIP) install -r requirements.txt; \
+	elif command -v uv >/dev/null 2>&1; then \
+		uv venv --python python3 $(VENV); \
+		uv pip install --python $(PYTHON) -r requirements.txt; \
+	else \
+		echo "❌ Could not create a Python venv. Install python3-venv or uv."; \
+		exit 1; \
+	fi
 	@touch $(VENV)/bin/activate
 
 $(DATA_DIR)/.gitkeep:
@@ -203,13 +210,24 @@ install:
 		echo "❌ .env not found. Run 'make init' first and fill in .env."; \
 		exit 1; \
 	fi
+	@if grep -Eq '^BOT_TOKEN=(your_telegram_bot_token_here|your_token_here|)$$' .env; then \
+		echo "❌ BOT_TOKEN in .env is not configured; refusing to install a crashing service."; \
+		exit 1; \
+	fi
 	@echo "Installing to $(INSTALL_DIR)..."
 	sudo mkdir -p $(INSTALL_DIR)/data
-	sudo cp -r bot.py updater.py parser.py matcher.py database.py \
+	sudo cp -r admin.py bot.py config.py database.py matcher.py parser.py updater.py \
 	           requirements.txt .env $(INSTALL_DIR)/
-	sudo python3 -m venv $(INSTALL_DIR)/venv
-	sudo $(INSTALL_DIR)/venv/bin/pip install --upgrade pip
-	sudo $(INSTALL_DIR)/venv/bin/pip install -r $(INSTALL_DIR)/requirements.txt
+	@if sudo python3 -m venv $(INSTALL_DIR)/venv; then \
+		sudo $(INSTALL_DIR)/venv/bin/python -m pip install --upgrade pip; \
+		sudo $(INSTALL_DIR)/venv/bin/pip install -r $(INSTALL_DIR)/requirements.txt; \
+	elif command -v uv >/dev/null 2>&1; then \
+		sudo uv venv --python python3 $(INSTALL_DIR)/venv; \
+		sudo uv pip install --python $(INSTALL_DIR)/venv/bin/python -r $(INSTALL_DIR)/requirements.txt; \
+	else \
+		echo "❌ Could not create a Python venv. Install python3-venv or uv."; \
+		exit 1; \
+	fi
 	sudo chown -R $(CURRENT_USER):$(CURRENT_USER) $(INSTALL_DIR)
 	@echo "Writing systemd unit..."
 	@printf '[Unit]\nDescription=thehallmonitor Telegram bot\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nType=simple\nUser=$(CURRENT_USER)\nWorkingDirectory=$(INSTALL_DIR)\nEnvironmentFile=$(INSTALL_DIR)/.env\nExecStart=$(INSTALL_DIR)/venv/bin/python bot.py\nRestart=on-failure\nRestartSec=10\n\n[Install]\nWantedBy=multi-user.target\n' \

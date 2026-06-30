@@ -22,6 +22,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import unicodedata
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -80,6 +81,7 @@ _STOPWORDS: frozenset[str] = frozenset(
 # Any subdomain of these (e.g. m.facebook.com, ru-ru.facebook.com) is also
 # suppressed — checked via _is_platform_domain() below.
 _PLATFORM_DOMAINS: frozenset[str] = frozenset({
+    "t.me", "telegram.me",          # Telegram routing domains
     "youtube.com", "youtu.be",
     "facebook.com", "fb.com", "fb.me",
     "instagram.com",
@@ -129,14 +131,23 @@ _CYR = r"\u0430-\u044f\u0451\u0410-\u042f\u0401"
 def normalize_url(url: str) -> str:
     """
     Normalize a URL for storage and matching.
-    Strip scheme, www prefix, trailing punctuation, and internal whitespace.
+
+    Source docs often contain OCR/copy-paste damage: spaces around separators,
+    zero-width characters, and Cyrillic homoglyphs inside Latin URLs. Normalize
+    those without broadening to platform-level matches.
     """
+    url = unicodedata.normalize("NFKC", url)
+    url = re.sub(r"[\u200b\u200c\u200d\ufeff]", "", url)
     url = url.strip().lower()
     url = re.sub(r"^https?://", "", url)
     url = re.sub(r"^ftp://", "", url)
     url = re.sub(r"^www\.", "", url)
+    url = re.sub(r"\s*([./:?=&_-])\s*", r"\1", url)
     url = url.rstrip("/.,;:)\"'")
     url = re.sub(r"\s+", "", url)  # "youtube.com/ xxxxx" → "youtube.com/xxxxx"
+    url = _fix_homoglyphs(url)
+    url = re.sub(r"^telegram\.me/", "t.me/", url)
+    url = re.sub(r"^t\.me/@", "t.me/", url)
     return url
 
 
@@ -154,6 +165,14 @@ _HOMOGLYPH_RE = re.compile("[" + "".join(_HOMOGLYPHS) + "]")
 
 def _fix_homoglyphs(s: str) -> str:
     return _HOMOGLYPH_RE.sub(lambda m: _HOMOGLYPHS[m.group()], s)
+
+
+def _prepare_url_scan_text(text: str) -> str:
+    """Normalize URL-shaped text so spaced/zero-width links can be extracted."""
+    text = unicodedata.normalize("NFKC", text)
+    text = re.sub(r"[\u200b\u200c\u200d\ufeff]", "", text)
+    text = _fix_homoglyphs(text)
+    return re.sub(r"\s*([./:?=&_-])\s*", r"\1", text)
 
 
 def _extract_domain(normalized_url: str) -> str:
@@ -193,10 +212,14 @@ def parse_cell_to_tokens(raw_text: str) -> list[tuple[str, str, str]]:
     if not text or text in ("—", "–", "-", "−", "N/A", "н/д", "нд", ""):
         return []
 
+    scan_text = _prepare_url_scan_text(text)
+
     seen: set[tuple[str, str]] = set()
     results: list[tuple[str, str, str]] = []
     # We'll progressively blank out matched portions so text matching
-    # at the end doesn't re-match things already handled.
+    # at the end doesn't re-match things already handled. Keep this as the
+    # original text (not URL-scan text), otherwise Cyrillic homoglyph repair for
+    # Latin URLs would corrupt plain Cyrillic names.
     remaining = text
 
     def add(token: str, ttype: str) -> None:
@@ -207,7 +230,7 @@ def parse_cell_to_tokens(raw_text: str) -> list[tuple[str, str, str]]:
 
     # ── 1. Full http/https/ftp URLs ──────────────────────────────────────────
     _http_re = re.compile(r"https?://[^\s,;\)\]\"\'<>]+", re.IGNORECASE)
-    for m in _http_re.finditer(text):
+    for m in _http_re.finditer(scan_text):
         raw_url = m.group().rstrip(".,;)\"'")
         norm = normalize_url(raw_url)
         if norm:
@@ -219,12 +242,12 @@ def parse_cell_to_tokens(raw_text: str) -> list[tuple[str, str, str]]:
 
     # ── 2. t.me/ bare links (no scheme) ─────────────────────────────────────
     _tme_re = re.compile(r"\bt\.me/@?([a-zA-Z0-9_]{3,})", re.IGNORECASE)
-    for m in _tme_re.finditer(text):
+    for m in _tme_re.finditer(scan_text):
         handle_part = m.group(1).lower()
         norm = "t.me/" + handle_part
         add(norm, "url")
-        # t.me is a routing domain, not a platform — keep as domain token
-        add("t.me", "domain")
+        # Do not store bare t.me as a domain token: it would blanket-block all
+        # Telegram links. Only the exact channel URL/handle should match.
         remaining = remaining.replace(m.group(), " ", 1)
 
     # ── 3. Bare domain URLs (no scheme): domain.tld/path ─────────────────────
@@ -232,12 +255,12 @@ def parse_cell_to_tokens(raw_text: str) -> list[tuple[str, str, str]]:
     # that appear without https:// in the source document.
     # Must run before text extraction so the domain name isn't tokenised as text.
     _bare_re = re.compile(
-        r"\b(?:www\.)?([a-zA-Z0-9](?:[a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?"
+        r"(?<![/@\w.-])(?:www\.)?([a-zA-Z0-9](?:[a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?"
         r"(?:\.[a-zA-Z]{2,})+)"   # domain.tld (no scheme)
         r"(/[^\s,;\)\]\"\'<>]*)?",  # optional /path
         re.IGNORECASE,
     )
-    for m in _bare_re.finditer(remaining):
+    for m in _bare_re.finditer(scan_text):
         path = m.group(2) or ""
         norm = normalize_url(m.group())
         domain = _extract_domain(norm)
