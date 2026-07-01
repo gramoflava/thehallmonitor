@@ -135,14 +135,34 @@ def _remove_warning(chat_id: int, original_msg_id: int) -> int | None:
 
 # ── Content extraction ────────────────────────────────────────────────────────
 
+def _append_chat_identity(parts: list[str], chat: object | None) -> None:
+    """Append matchable identifiers for a Telegram chat/channel object."""
+    if not chat:
+        return
+
+    username = getattr(chat, "username", None)
+    if username:
+        username = str(username).lstrip("@").lower()
+        # The source DB often stores Telegram channels as exact URL tokens
+        # (t.me/channel), not as @handle tokens.  Forward origins therefore need
+        # both shapes; otherwise a forwarded post from a forbidden channel can be
+        # missed even though Telegram gave us the channel username.
+        parts.append("@" + username)
+        parts.append("t.me/" + username)
+
+    title = getattr(chat, "title", None)
+    if title:
+        parts.append(str(title))
+
+
 def _extract_content(msg: Message) -> str:
     """
     Build the full string to check from a Telegram message.
 
     Sources:
       1. Message text or caption
-      2. Forward origin channel username (catches forwarded posts from channels)
-      3. Forward origin channel title (catches forwarded posts by plain-text name)
+      2. Forward origin channel/chat username as both @handle and t.me/handle
+      3. Forward origin channel/chat title
     """
     parts: list[str] = []
 
@@ -152,12 +172,14 @@ def _extract_content(msg: Message) -> str:
 
     if msg.forward_origin:
         fo = msg.forward_origin
-        chat = getattr(fo, "chat", None)
-        if chat:
-            if chat.username:
-                parts.append("@" + chat.username)
-            if chat.title:
-                parts.append(chat.title)
+        # MessageOriginChannel uses .chat; MessageOriginChat uses .sender_chat.
+        # Handle both so channel/group forwards are checked consistently.
+        _append_chat_identity(parts, getattr(fo, "chat", None))
+        _append_chat_identity(parts, getattr(fo, "sender_chat", None))
+
+        hidden_name = getattr(fo, "sender_user_name", None)
+        if hidden_name:
+            parts.append(str(hidden_name))
 
     return " ".join(parts)
 
