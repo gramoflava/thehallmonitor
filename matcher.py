@@ -11,7 +11,10 @@ from __future__ import annotations
 import logging
 import re
 import sys
+import time
 import unicodedata
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
 
 logger = logging.getLogger(__name__)
@@ -86,6 +89,100 @@ def _telegram_url_to_handle(norm: str) -> str | None:
     if username in _TELEGRAM_NON_USERNAME_PATHS or username.startswith("+"):
         return None
     return "@" + username
+
+
+_YOUTUBE_HANDLE_RE = re.compile(r"^youtube\.com/@([a-zA-Z0-9_.-]{3,})(?:[/?#].*)?$")
+_YOUTUBE_WATCH_URL_RE = re.compile(
+    r"^(?:youtube\.com/watch\?[^#]*\bv=|youtu\.be/|youtube\.com/shorts/|youtube\.com/live/)"
+)
+_YOUTUBE_CHANNEL_CACHE_TTL_S = 6 * 60 * 60
+_YOUTUBE_CHANNEL_CACHE: dict[str, tuple[float, set[str]]] = {}
+
+
+def _youtube_url_to_handle(norm: str) -> str | None:
+    """Derive @handle from a concrete youtube.com/@handle URL token."""
+    norm = (norm or "").strip().lower().rstrip("/")
+    m = _YOUTUBE_HANDLE_RE.match(norm)
+    if not m:
+        return None
+    return "@" + m.group(1)
+
+
+def _is_youtube_video_url(norm: str) -> bool:
+    return bool(_YOUTUBE_WATCH_URL_RE.match((norm or "").lower()))
+
+
+def _normalize_youtube_video_url_for_lookup(url: str) -> str:
+    """Normalize YouTube video URL enough for fetching, preserving video-id case."""
+    url = unicodedata.normalize("NFKC", url)
+    url = re.sub(r"[\u200b\u200c\u200d\ufeff]", "", url)
+    url = url.strip().rstrip("/.,;)\"'")
+    url = re.sub(r"^https?://", "", url, flags=re.IGNORECASE)
+    url = re.sub(r"^www\.", "", url, flags=re.IGNORECASE)
+    url = re.sub(r"^m\.youtube\.com/", "youtube.com/", url, flags=re.IGNORECASE)
+    url = re.sub(r"^music\.youtube\.com/", "youtube.com/", url, flags=re.IGNORECASE)
+    return url
+
+
+def _youtube_channel_indicators_from_html(html: str) -> set[str]:
+    """Extract concrete channel indicators from a YouTube watch page."""
+    indicators: set[str] = set()
+    candidates: set[str] = set()
+
+    for pattern in (
+        r'"canonicalBaseUrl"\s*:\s*"(?P<path>\\?/[^"\\]+)"',
+        r'"ownerProfileUrl"\s*:\s*"(?P<url>https?://(?:www\.)?youtube\.com/[^"\\]+)"',
+        r'<link[^>]+itemprop=["\']url["\'][^>]+href=["\'](?P<url>https?://(?:www\.)?youtube\.com/[^"\']+)["\']',
+    ):
+        for m in re.finditer(pattern, html):
+            value = m.groupdict().get("url") or m.groupdict().get("path") or ""
+            candidates.add(value.replace(r"\/", "/"))
+
+    for m in re.finditer(r'"browseId"\s*:\s*"(UC[a-zA-Z0-9_-]{20,})"', html):
+        candidates.add("https://www.youtube.com/channel/" + m.group(1))
+
+    for candidate in candidates:
+        if candidate.startswith("/"):
+            candidate = "https://www.youtube.com" + candidate
+        norm = normalize_url(candidate)
+        if not norm:
+            continue
+        indicators.add(norm)
+        handle = _youtube_url_to_handle(norm)
+        if handle:
+            indicators.add(handle)
+    return indicators
+
+
+def _resolve_youtube_channel_indicators(norm: str) -> set[str]:
+    """Best-effort watch URL → channel indicators lookup with a tiny cache."""
+    if not _is_youtube_video_url(norm):
+        return set()
+
+    now = time.time()
+    cached = _YOUTUBE_CHANNEL_CACHE.get(norm)
+    if cached and now - cached[0] < _YOUTUBE_CHANNEL_CACHE_TTL_S:
+        return set(cached[1])
+
+    url = "https://" + norm
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (compatible; thehallmonitor/1.0)",
+            "Accept-Language": "en-US,en;q=0.8",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=4) as resp:
+            body = resp.read(2_000_000).decode("utf-8", "ignore")
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        logger.warning("YouTube channel lookup failed for %s: %s", norm, exc)
+        indicators = set()
+    else:
+        indicators = _youtube_channel_indicators_from_html(body)
+
+    _YOUTUBE_CHANNEL_CACHE[norm] = (now, set(indicators))
+    return indicators
 
 
 def _prepare_url_scan_text(text: str) -> str:
@@ -168,6 +265,7 @@ class Matcher:
         self.handles: set[str] = set()
         # texts is a list so we can sort by length (longer tokens first)
         self.texts: list[str] = []
+        self.youtube_resolver = _resolve_youtube_channel_indicators
 
     def load_from_db(self, db: object) -> None:
         """Load all token sets from a connected Database instance."""
@@ -179,7 +277,8 @@ class Matcher:
         # as equivalent without enabling blanket t.me matching.
         derived_handles = {
             handle for url in self.urls
-            if (handle := _telegram_url_to_handle(url)) is not None
+            for handle in (_telegram_url_to_handle(url), _youtube_url_to_handle(url))
+            if handle is not None
         }
         self.handles = set(grouped["handle"]) | derived_handles
         # Text matching is intentionally disabled for live group moderation.
@@ -215,6 +314,25 @@ class Matcher:
                 seen.add(key)
                 results.append(MatchResult(ttype, token, found))
 
+        def check_youtube_video_channel(norm: str, found: str) -> None:
+            lookup_url = _normalize_youtube_video_url_for_lookup(found)
+            if not self.youtube_resolver or not _is_youtube_video_url(lookup_url):
+                return
+            indicators = {
+                normalize_url(indicator) if "/" in indicator else indicator.lower()
+                for indicator in self.youtube_resolver(lookup_url)
+            }
+            matched_url = False
+            for indicator in indicators:
+                if indicator in self.urls:
+                    add("url", indicator, found)
+                    matched_url = True
+            if matched_url:
+                return
+            for indicator in indicators:
+                if indicator in self.handles:
+                    add("handle", indicator, found)
+
         # ── 1. Full http/https URLs ──────────────────────────────────────────
         _http_re = re.compile(r"https?://[^\s,;\)\]\"\'<>]+", re.IGNORECASE)
         for m in _http_re.finditer(url_scan_text):
@@ -222,6 +340,7 @@ class Matcher:
             norm = normalize_url(raw)
             if norm in self.urls:
                 add("url", norm, raw)
+            check_youtube_video_channel(norm, raw)
             domain = norm.split("/")[0]
             if domain in self.domains and not _is_platform_domain(domain):
                 add("domain", domain, raw)
@@ -245,6 +364,7 @@ class Matcher:
             norm = normalize_url(m.group())
             if norm in self.urls:
                 add("url", norm, m.group())
+            check_youtube_video_channel(norm, m.group())
             domain = norm.split("/")[0]
             if domain in self.domains and not _is_platform_domain(domain):
                 add("domain", domain, m.group())
@@ -260,6 +380,7 @@ class Matcher:
             norm = normalize_url(m.group())
             if norm in self.urls:
                 add("url", norm, m.group())
+            check_youtube_video_channel(norm, m.group())
             domain = norm.split("/")[0].split("?")[0]
             if domain in self.domains and not _is_platform_domain(domain):
                 add("domain", domain, m.group())

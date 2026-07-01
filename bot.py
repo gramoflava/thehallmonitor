@@ -66,7 +66,7 @@ from config import (
     ChatConfig,
 )
 from database import Database, DB_PATH
-from matcher import Matcher
+from matcher import MatchResult, Matcher
 from updater import run_update
 
 load_dotenv()
@@ -211,6 +211,12 @@ def _extract_content(msg: Message) -> str:
     return " ".join(parts)
 
 
+async def _check_content(content: str) -> list[MatchResult]:
+    """Run potentially network-backed matching off the asyncio event loop."""
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(None, _matcher.check_message, content)
+
+
 # ── Group message handlers ────────────────────────────────────────────────────
 
 async def handle_new_message(
@@ -236,7 +242,7 @@ async def handle_new_message(
     if not content:
         return
 
-    matches = _matcher.check_message(content)
+    matches = await _check_content(content)
     if not matches:
         return
 
@@ -328,7 +334,7 @@ async def handle_edited_message(
         return
 
     content = _extract_content(msg)
-    matches = _matcher.check_message(content) if content else []
+    matches = await _check_content(content) if content else []
 
     if matches:
         return  # Still violating — nothing to do

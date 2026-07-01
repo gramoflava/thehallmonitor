@@ -31,7 +31,12 @@ flowchart TD
   G -- yes --> Z[Flag]
   G -- no --> H{Exact @handle?}
   H -- yes --> Z
-  H -- no --> I{Exact non-platform domain?}
+  H -- no --> J{YouTube video URL?}
+  J -- yes --> K[Fetch channel handle/URL]
+  K --> L{Listed channel?}
+  L -- yes --> Z
+  L -- no --> I{Exact non-platform domain?}
+  J -- no --> I
   I -- yes --> Z
   I -- no --> Y[Clean]
   Z --> M[Apply group mode]
@@ -118,6 +123,7 @@ nag the group on ordinary chat.
 - Exact handle: `@listed_channel`
 - Handles derived from Telegram URLs: DB `t.me/listed_channel` also flags
   `@listed_channel`
+- YouTube video URLs whose fetched channel is listed by exact handle/URL
 - Forwards from listed channels, when Telegram exposes the origin username
 - Exact non-platform domains: `example.invalid`
 
@@ -317,6 +323,12 @@ restarting. This is a hard constraint of the Telegram Bot API.
 Plain names/titles are intentionally ignored unless accompanied by a concrete
 URL, handle, domain, or exposed forward origin. This avoids false positives from
 ordinary words in chat.
+
+**YouTube channel lookup is best-effort.**
+For YouTube video links, the bot may fetch the watch page to resolve the channel
+handle/URL and then match that concrete channel indicator. If YouTube is
+unreachable or changes markup, the video URL is treated as clean unless the URL
+itself is listed.
 
 **Reaction support is group-type dependent.**
 Telegram restricts which emojis can be used as reactions in certain group types.

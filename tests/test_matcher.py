@@ -13,6 +13,7 @@ def matcher():
         ("https://t.me/weedsmokers", "t.me/weedsmokers", "url"),
         ("https://t.me/some_banned", "t.me/some_banned", "url"),
         ("https://youtube.com", "youtube.com", "url"),
+        ("https://youtube.com/@listed_channel", "youtube.com/@listed_channel", "url"),
         ("https://facebook.com", "facebook.com", "url"),
         # Domains. Platform routing domains may appear in old DBs, but matcher
         # must not use them as blanket bans.
@@ -125,8 +126,44 @@ def test_non_platform_domain_match(matcher):
 def test_youtube_domain_not_matched(matcher):
     # youtube.com is a platform — sharing a YouTube link should not trigger
     # a domain match (only a specific forbidden URL would match)
+    matcher.youtube_resolver = lambda norm: set()
     r = matcher.check_message("Watch https://youtube.com/watch?v=abc123")
     assert not any(x.token_type == "domain" and x.token == "youtube.com" for x in r)
+
+
+def test_youtube_channel_url_token_also_matches_at_handle(matcher):
+    r = matcher.check_message("Watch @listed_channel")
+    assert any(x.token_type == "handle" and x.token == "@listed_channel" for x in r)
+
+
+def test_youtube_watch_url_matches_listed_channel_url(matcher):
+    matcher.youtube_resolver = lambda norm: {"youtube.com/@listed_channel", "@listed_channel"}
+    r = matcher.check_message("Watch https://www.youtube.com/watch?v=abc123")
+    assert any(x.token_type == "url" and x.token == "youtube.com/@listed_channel" for x in r)
+    assert not any(x.token_type == "handle" and x.token == "@listed_channel" for x in r)
+
+
+def test_youtube_watch_url_matches_handle_when_only_handle_listed(matcher):
+    matcher.urls.discard("youtube.com/@listed_channel")
+    matcher.youtube_resolver = lambda norm: {"youtube.com/@listed_channel", "@listed_channel"}
+    r = matcher.check_message("Watch https://www.youtube.com/watch?v=abc123")
+    assert any(x.token_type == "handle" and x.token == "@listed_channel" for x in r)
+
+
+def test_youtube_watch_url_clean_when_channel_unlisted(matcher):
+    matcher.youtube_resolver = lambda norm: {"youtube.com/@other_channel", "@other_channel"}
+    r = matcher.check_message("Watch https://www.youtube.com/watch?v=abc123")
+    assert r == []
+
+
+def test_youtube_channel_html_extracts_handle_and_channel_url():
+    from matcher import _youtube_channel_indicators_from_html
+
+    html = '{"canonicalBaseUrl":"/@listed_channel","browseId":"UCabcdefghijklmnopqrstuv"}'
+    indicators = _youtube_channel_indicators_from_html(html)
+    assert "@listed_channel" in indicators
+    assert "youtube.com/@listed_channel" in indicators
+    assert "youtube.com/channel/ucabcdefghijklmnopqrstuv" in indicators
 
 
 def test_bare_platform_url_tokens_do_not_match(matcher):
