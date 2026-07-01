@@ -146,6 +146,9 @@ def _is_broad_text_token(token: str) -> bool:
     return False
 
 
+_HANDLE_BOUNDARY = r"(?![A-Za-z0-9_\u0400-\u04FF])"
+
+
 @dataclass
 class MatchResult:
     token_type: str   # 'url' | 'domain' | 'handle' | 'text'
@@ -224,7 +227,10 @@ class Matcher:
                 add("domain", domain, raw)
 
         # ── 2. t.me/ bare links (no scheme) ─────────────────────────────────
-        _tme_re = re.compile(r"\bt\.me/@?([a-zA-Z0-9_]{3,})", re.IGNORECASE)
+        _tme_re = re.compile(
+            r"\bt\.me/@?([a-zA-Z0-9_]{3,})" + _HANDLE_BOUNDARY,
+            re.IGNORECASE,
+        )
         for m in _tme_re.finditer(url_scan_text):
             handle_part = m.group(1).lower()
             norm = "t.me/" + handle_part
@@ -259,7 +265,7 @@ class Matcher:
                 add("domain", domain, m.group())
 
         # ── 5. @handles ──────────────────────────────────────────────────────
-        _handle_re = re.compile(r"@([a-zA-Z][a-zA-Z0-9_]{3,})")
+        _handle_re = re.compile(r"@([a-zA-Z][a-zA-Z0-9_]{3,})" + _HANDLE_BOUNDARY)
         for m in _handle_re.finditer(text):
             handle = "@" + m.group(1).lower()
             if handle in self.handles:

@@ -75,6 +75,19 @@ def test_tme_url_token_also_matches_at_handle(matcher):
     assert any(x.token_type == "handle" and x.token == "@some_banned" for x in r)
 
 
+def test_handle_does_not_prefix_match_when_extended(matcher):
+    assert matcher.check_message("Follow @some_banned_extra") == []
+    assert matcher.check_message("Follow @some_banned1") == []
+    # Cyrillic suffixes are common in parody/test strings and must not let the
+    # ASCII Telegram handle regex stop early and match the forbidden prefix.
+    assert matcher.check_message("Follow @some_bannedо") == []
+
+
+def test_handle_matches_before_punctuation(matcher):
+    r = matcher.check_message("Follow @some_banned, please")
+    assert any(x.token_type == "handle" and x.token == "@some_banned" for x in r)
+
+
 # ── URL matching ──────────────────────────────────────────────────────────────
 
 def test_full_https_url(matcher):
@@ -85,6 +98,17 @@ def test_full_https_url(matcher):
 def test_bare_tme_link(matcher):
     r = matcher.check_message("See t.me/weedsmokers today")
     assert any(x.token_type == "url" for x in r)
+
+
+def test_tme_link_does_not_prefix_match_when_extended(matcher):
+    assert matcher.check_message("See t.me/weedsmokers_extra") == []
+    assert matcher.check_message("See t.me/weedsmokers1") == []
+    assert matcher.check_message("See t.me/weedsmokersо") == []
+
+
+def test_tme_channel_post_still_matches_channel(matcher):
+    r = matcher.check_message("See t.me/weedsmokers/123")
+    assert any(x.token_type == "url" and x.token == "t.me/weedsmokers" for x in r)
 
 
 def test_platform_domain_does_not_blanket_match_tme(matcher):
