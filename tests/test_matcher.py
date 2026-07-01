@@ -68,6 +68,13 @@ def test_handle_not_matched_unknown(matcher):
     assert not any(x.token_type == "handle" for x in r)
 
 
+def test_tme_url_token_also_matches_at_handle(matcher):
+    # DB source often stores Telegram channels as t.me/name URL tokens only.
+    # Users still mention them as @name, and forwarded origin can expose both.
+    r = matcher.check_message("Follow @some_banned")
+    assert any(x.token_type == "handle" and x.token == "@some_banned" for x in r)
+
+
 # ── URL matching ──────────────────────────────────────────────────────────────
 
 def test_full_https_url(matcher):

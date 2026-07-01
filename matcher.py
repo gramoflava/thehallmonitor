@@ -70,6 +70,24 @@ def _is_bare_platform_url(norm: str) -> bool:
     return _is_platform_domain(norm)
 
 
+_TELEGRAM_USERNAME_RE = re.compile(r"^t\.me/([a-zA-Z0-9_]{3,})(?:[/?#].*)?$")
+_TELEGRAM_NON_USERNAME_PATHS: frozenset[str] = frozenset({
+    "addstickers", "c", "joinchat", "proxy", "s", "share", "iv", "boost",
+})
+
+
+def _telegram_url_to_handle(norm: str) -> str | None:
+    """Derive @handle from a concrete t.me/<username> URL token, when safe."""
+    norm = (norm or "").strip().lower().rstrip("/")
+    m = _TELEGRAM_USERNAME_RE.match(norm)
+    if not m:
+        return None
+    username = m.group(1)
+    if username in _TELEGRAM_NON_USERNAME_PATHS or username.startswith("+"):
+        return None
+    return "@" + username
+
+
 def _prepare_url_scan_text(text: str) -> str:
     """Normalize URL-shaped text so spaced/zero-width links can be detected."""
     text = unicodedata.normalize("NFKC", text)
@@ -153,7 +171,14 @@ class Matcher:
         grouped = db.get_all_tokens_by_type()  # type: ignore[attr-defined]
         self.urls = {url for url in grouped["url"] if not _is_bare_platform_url(url)}
         self.domains = grouped["domain"]
-        self.handles = grouped["handle"]
+        # Telegram channels frequently enter the DB as URL tokens (t.me/name)
+        # rather than handle tokens (@name).  Treat those two concrete indicators
+        # as equivalent without enabling blanket t.me matching.
+        derived_handles = {
+            handle for url in self.urls
+            if (handle := _telegram_url_to_handle(url)) is not None
+        }
+        self.handles = set(grouped["handle"]) | derived_handles
         # Text matching is intentionally disabled for live group moderation.
         # The public list's free-text fields are too noisy to distinguish
         # prohibited material names from ordinary conversation with acceptable
