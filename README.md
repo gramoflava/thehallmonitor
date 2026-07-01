@@ -8,27 +8,38 @@ bot responds, per group, via a private chat with the bot.
 
 ## How it works
 
-Two processes run independently:
+Two loops run independently:
 
-**Updater** (runs once a day, or manually)
-1. Fetches an index page from a configured web source
-2. Downloads the current `.doc` file (may be large — streamed in chunks)
-3. Parses all URLs, Telegram handles (`@channel`), domain names, and
-   plain-text names out of every table cell
-4. Atomically replaces the SQLite database with the new token set
-5. Skips the download if the source URL has not changed since the last run
+**Updater** — fetches a configured `.doc` source, extracts concrete indicators,
+and atomically refreshes SQLite. It stores only:
+- exact URLs / URL paths;
+- Telegram handles;
+- non-platform domains.
 
-**Bot** (runs continuously)
-1. Reads every message in every group it is a member of
-2. Extracts URLs, handles, domains, and words from the message text
-3. Also inspects forwarded-message origin (channel username and title)
-4. If any token matches the forbidden list → acts according to the group's
-   configured **mode** (see below)
-5. On message edit → re-checks; if now clean → removes the bot's reaction
-   or warning reply
-6. On reaction to the bot's warning → removes the warning (covers undetectable
-   message deletion — see details below)
-7. Runs the updater automatically once a day at 04:00 UTC
+**Bot** — checks group messages against that SQLite snapshot and acts according
+to the group's mode.
+
+```mermaid
+flowchart TD
+  A[Message arrives] --> B[Extract text/caption]
+  B --> C{Forward origin exposed?}
+  C -- yes --> D[Add origin title + @username + t.me/username]
+  C -- no --> E[Use visible content only]
+  D --> F[Normalize URL-like text]
+  E --> F
+  F --> G{Exact URL/path?}
+  G -- yes --> Z[Flag]
+  G -- no --> H{Exact @handle?}
+  H -- yes --> Z
+  H -- no --> I{Exact non-platform domain?}
+  I -- yes --> Z
+  I -- no --> Y[Clean]
+  Z --> M[Apply group mode]
+  Y --> N[Do nothing]
+```
+
+On edit, the bot re-checks the message and removes its own warning/reaction if
+it became clean. The updater also runs automatically once a day at 04:00 UTC.
 
 ---
 
@@ -94,15 +105,45 @@ and warns you if the bot doesn't currently have them.
 
 ---
 
-## Matching rules (what gets flagged)
+## Matching rules
 
-- **Telegram URLs** — exact matches to specific `t.me/…` paths
-- **Domain tokens** — exact domain matches (e.g. `example.com`); broad platforms
-  like `youtube.com` or `facebook.com` are **never** stored as bare domain tokens —
-  only specific URLs from those platforms can match
-- **Telegram handles** — `@channelname` (case-insensitive)
-- **Text names** — whole-word, case-insensitive matches only (no partial-word hits)
-- **Forwarded messages** — origin channel username and title are also checked
+Bias: **precision over recall**. The bot should miss vague references rather than
+nag the group on ordinary chat.
+
+### Flags
+
+- Exact URL/path from the DB: `t.me/listed_channel`, `example.invalid/path`
+- Posts inside a listed Telegram channel: `t.me/listed_channel/123`
+- Spaced URL variants: `t . me / listed_channel`
+- Exact handle: `@listed_channel`
+- Handles derived from Telegram URLs: DB `t.me/listed_channel` also flags
+  `@listed_channel`
+- Forwards from listed channels, when Telegram exposes the origin username
+- Exact non-platform domains: `example.invalid`
+
+### Explicitly clean
+
+- Plain text names/titles without a concrete URL/handle/domain
+- Prefix/lookalike handles:
+  - `@listed_channe`
+  - `@listed_channel1`
+  - `@listed_channel_extra`
+  - `@listed_channelо` (Cyrillic suffix)
+- Bare platform domains: `t.me`, `youtube.com`, `facebook.com`, `x.com`
+- Unlisted platform URLs: `t.me/other_channel`, `youtube.com/watch?...`
+- Forwards where Telegram hides/removes origin metadata
+- Images/screenshots without visible text metadata; no OCR is performed
+
+### Boundary examples
+
+| Input | Decision | Why |
+|---|---:|---|
+| `@listed_channel` | flag | exact handle |
+| `@listed_channel,` | flag | punctuation boundary |
+| `@listed_channel1` | clean | different handle |
+| `t.me/listed_channel/123` | flag | post in listed channel |
+| `t.me/listed_channel_extra` | clean | different channel |
+| `plain title only` | clean | text matching disabled |
 
 ---
 
@@ -158,7 +199,7 @@ make update-db     # or: python updater.py
 ```
 
 This downloads and parses the current list.
-Expected output: several thousand tokens (URLs, handles, domains, text names).
+Expected output: several thousand concrete indicators (URLs, handles, domains).
 
 ### Run
 
@@ -230,11 +271,12 @@ Run `make docker-upgrade` to check for newer versions.
 ## Testing (no Telegram required)
 
 ```bash
-make test                             # run all 88 unit tests
+make test                             # run all unit tests
 
 # Matcher CLI — check a message against the live database
-python matcher.py "@weedsmokers shared this"
-python matcher.py "check https://t.me/weedsmokers"
+python matcher.py "@listed_channel"
+python matcher.py "check t.me/listed_channel/123"
+python matcher.py "@listed_channel_extra"
 python matcher.py "hello world"
 
 # Force a database refresh
@@ -254,7 +296,7 @@ thehallmonitor/
 ├── parser.py       — .doc → token list (LibreOffice + antiword)
 ├── matcher.py      — Message checker (also CLI)
 ├── database.py     — SQLite layer
-├── tests/          — Unit tests (88 tests, no network needed)
+├── tests/          — Unit tests (no network needed)
 ├── Dockerfile
 ├── docker-compose.yml
 ├── requirements.txt
@@ -271,9 +313,10 @@ On bot restart, any pending warnings (where the original may later be edited
 or deleted) are forgotten. The bot will not attempt to clean them up after
 restarting. This is a hard constraint of the Telegram Bot API.
 
-**Text-name matching is exact-word only.**
-Short names match as whole words, not as substrings inside longer words,
-to avoid false positives.
+**No text-title matching.**
+Plain names/titles are intentionally ignored unless accompanied by a concrete
+URL, handle, domain, or exposed forward origin. This avoids false positives from
+ordinary words in chat.
 
 **Reaction support is group-type dependent.**
 Telegram restricts which emojis can be used as reactions in certain group types.
