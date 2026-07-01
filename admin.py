@@ -112,10 +112,8 @@ def _settings_keyboard(cfg: ChatConfig, chat_id: int) -> InlineKeyboardMarkup:
             f"{marker}{label}",
             callback_data=f"mode:{chat_id}:{mode_int}",
         )])
-    rows.append([
-        InlineKeyboardButton("✏️ Custom message", callback_data=f"msg:{chat_id}"),
-        InlineKeyboardButton("😡 Reaction emoji", callback_data=f"reaction:{chat_id}"),
-    ])
+    rows.append([InlineKeyboardButton("✏️ Custom warning text", callback_data=f"msg:{chat_id}")])
+    rows.append([InlineKeyboardButton("😡 Reaction emoji", callback_data=f"reaction:{chat_id}")])
     rows.append([InlineKeyboardButton("🔄 Reset to defaults", callback_data=f"reset:{chat_id}")])
     return InlineKeyboardMarkup(rows)
 

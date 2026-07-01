@@ -34,7 +34,15 @@ import logging
 import os
 
 from dotenv import load_dotenv
-from telegram import Message, ReactionTypeEmoji, Update
+from telegram import (
+    BotCommand,
+    BotCommandScopeAllGroupChats,
+    BotCommandScopeAllPrivateChats,
+    MenuButtonCommands,
+    Message,
+    ReactionTypeEmoji,
+    Update,
+)
 from telegram.error import BadRequest, TelegramError
 from telegram.ext import (
     Application,
@@ -84,6 +92,25 @@ if not BOT_TOKEN:
 # Scheduled update time (daily, UTC)
 _UPDATE_HOUR_UTC   = 4
 _UPDATE_MINUTE_UTC = 0
+
+
+def _private_bot_commands() -> list[BotCommand]:
+    """Commands shown in Telegram's private-chat bot menu."""
+    return [
+        BotCommand("settings", "Configure groups"),
+        BotCommand("start", "Open settings"),
+    ]
+
+
+def _group_bot_commands() -> list[BotCommand]:
+    """Commands shown in Telegram's group-chat bot menu."""
+    return [
+        BotCommand("status", "Show mode and list status"),
+        BotCommand("stats", "Show recent activity"),
+        BotCommand("rules", "Explain matching rules"),
+        BotCommand("settings", "Configure in private chat"),
+    ]
+
 
 # ── In-memory state ───────────────────────────────────────────────────────────
 
@@ -430,6 +457,22 @@ async def handle_reaction_on_warning(
 
 # ── Group commands (/status, /stats, /rules) ──────────────────────────────────
 
+async def cmd_settings_hint(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Explain that /settings is a private-chat admin command."""
+    msg = update.effective_message
+    if not msg:
+        return
+    bot_user = (await context.bot.get_me()).username
+    if bot_user:
+        text = (
+            "⚙️ Settings are managed in private chat.\n"
+            f"Open @{bot_user} and send /settings."
+        )
+    else:
+        text = "⚙️ Settings are managed in private chat. Message me and send /settings."
+    await msg.reply_text(text)
+
+
 async def cmd_status(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     msg = update.effective_message
     assert _db is not None
@@ -517,10 +560,13 @@ async def cmd_rules(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         f"<b>Current mode:</b> {mode_label}\n"
         f"\n"
         f"<b>What I check:</b>\n"
-        f"• Links and URLs (exact matches to specific pages, not entire platforms)\n"
-        f"• Telegram channel handles (<code>@channel</code>)\n"
-        f"• Channel and page names (exact word match only — not partial)\n"
-        f"• Forwarded messages from restricted channels\n"
+        f"• Exact links/URL paths and non-platform domains\n"
+        f"• Telegram handles (<code>@channel</code>), including handles derived from listed Telegram URLs\n"
+        f"• Forward origin username/title when Telegram exposes it\n"
+        f"\n"
+        f"<b>What I ignore:</b>\n"
+        f"• Plain text titles/names without a concrete URL, handle, domain, or forward origin\n"
+        f"• Lookalike/prefix handles such as <code>@channel1</code> or <code>@channel_extra</code>\n"
         f"\n"
         f"<b>To dismiss a warning:</b>\n"
         f"Edit your message to remove the flagged content, or react to my warning "
@@ -554,6 +600,23 @@ async def _daily_update(context: ContextTypes.DEFAULT_TYPE) -> None:
             )
     except Exception as exc:
         logger.error("Daily update raised an exception: %s", exc, exc_info=True)
+
+
+async def _install_bot_menu(application: Application) -> None:
+    """Publish Telegram command menus for private chats and groups."""
+    try:
+        await application.bot.set_my_commands(
+            _private_bot_commands(),
+            scope=BotCommandScopeAllPrivateChats(),
+        )
+        await application.bot.set_my_commands(
+            _group_bot_commands(),
+            scope=BotCommandScopeAllGroupChats(),
+        )
+        await application.bot.set_chat_menu_button(menu_button=MenuButtonCommands())
+        logger.info("Bot command menu installed.")
+    except TelegramError as exc:
+        logger.warning("Could not install bot command menu: %s", exc)
 
 
 # ── Startup ───────────────────────────────────────────────────────────────────
@@ -603,6 +666,8 @@ async def _post_init(application: Application) -> None:
             len(_matcher.handles), len(_matcher.texts),
         )
 
+    await _install_bot_menu(application)
+
     bot_info = await application.bot.get_me()
     logger.info(
         "Bot started: @%s (id=%d) — monitoring group messages.",
@@ -631,6 +696,7 @@ def main() -> None:
     app.add_handler(CommandHandler("status", cmd_status, filters=group_filter))
     app.add_handler(CommandHandler("stats",  cmd_stats,  filters=group_filter))
     app.add_handler(CommandHandler("rules",  cmd_rules,  filters=group_filter))
+    app.add_handler(CommandHandler("settings", cmd_settings_hint, filters=group_filter))
 
     # Admin private-chat handlers (ConversationHandler must come first)
     for handler in build_admin_handlers():
