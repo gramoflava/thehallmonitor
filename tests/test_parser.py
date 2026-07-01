@@ -86,16 +86,65 @@ def test_cell_youtube_bare():
     assert ("domain", "youtube.com") not in tt
 
 
+def test_cell_bare_platform_host_not_stored_as_url_or_domain():
+    tokens = parse_cell_to_tokens("Youtube.com")
+    tt = _types_tokens(tokens)
+    assert ("url", "youtube.com") not in tt
+    assert ("domain", "youtube.com") not in tt
+
+
 def test_cell_youtube_with_www():
     tokens = parse_cell_to_tokens("www.youtube.com/c/testchannel")
     tt = _types_tokens(tokens)
     assert ("url", "youtube.com/c/testchannel") in tt
 
 
+def test_cell_youtube_watch_does_not_create_watch_text_token():
+    tokens = parse_cell_to_tokens("https://youtube.com/watch?v=dQw4w9WgXcQ")
+    tt = _types_tokens(tokens)
+    assert ("url", "youtube.com/watch?v=dqw4w9wgxcq") in tt
+    assert ("text", "watch") not in tt
+
+
+def test_common_web_path_word_watch_is_stopword():
+    tokens = parse_cell_to_tokens("watch context")
+    tt = _types_tokens(tokens)
+    assert ("text", "watch") not in tt
+    assert ("text", "context") not in tt
+
+
+def test_common_russian_chat_words_are_stopwords():
+    tokens = parse_cell_to_tokens(
+        "говорил проекта должен здесь группа группе группу группы сразу грэм нему "
+        "сначала только один проблема работает сообщение тригернулся плиз"
+    )
+    tt = _types_tokens(tokens)
+    assert ("text", "говорил") not in tt
+    assert ("text", "проекта") not in tt
+    assert ("text", "должен") not in tt
+    assert ("text", "здесь") not in tt
+    assert ("text", "группа") not in tt
+    assert ("text", "группе") not in tt
+    assert ("text", "группу") not in tt
+    assert ("text", "группы") not in tt
+    assert ("text", "сразу") not in tt
+    assert ("text", "грэм") not in tt
+    assert ("text", "нему") not in tt
+    assert ("text", "сначала") not in tt
+    assert ("text", "только") not in tt
+    assert ("text", "один") not in tt
+    assert ("text", "проблема") not in tt
+    assert ("text", "работает") not in tt
+    assert ("text", "сообщение") not in tt
+    assert ("text", "тригернулся") not in tt
+    assert ("text", "плиз") not in tt
+    assert parse_cell_to_tokens("понятно правда") == []
+
+
 def test_cell_latin_text_name():
     tokens = parse_cell_to_tokens("Badactor channel")
     tt = _types_tokens(tokens)
-    assert ("text", "badactor") in tt
+    assert ("text", "badactor") not in tt
     # "channel" is a stopword — should not appear
     assert ("text", "channel") not in tt
 
@@ -103,14 +152,15 @@ def test_cell_latin_text_name():
 def test_cell_cyrillic_text():
     tokens = parse_cell_to_tokens("Запрещено")
     tt = _types_tokens(tokens)
-    assert ("text", "запрещено") in tt
+    assert ("text", "запрещено") not in tt
 
 
 def test_cell_mixed_cyrillic_latin():
     tokens = parse_cell_to_tokens("Запрещено (Badactor)")
     tt = _types_tokens(tokens)
-    assert ("text", "badactor") in tt
-    assert ("text", "запрещено") in tt
+    assert ("text", "запрещено badactor") not in tt
+    assert ("text", "badactor") not in tt
+    assert ("text", "запрещено") not in tt
 
 
 def test_cell_empty():

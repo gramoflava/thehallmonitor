@@ -53,13 +53,13 @@ _STOPWORDS: frozenset[str] = frozenset(
         "stop", "such", "take", "talk", "tell", "than", "that", "their",
         "them", "then", "there", "these", "they", "this", "time", "today",
         "told", "took", "turn", "type", "under", "unit", "upon", "used",
-        "very", "view", "want", "warn", "week", "well", "were", "what",
+        "very", "view", "want", "warn", "watch", "week", "well", "were", "what",
         "when", "where", "which", "while", "will", "with", "word",
         "work", "world", "year", "your",
         # ── Structural/meta words ─────────────────────────────────────────────
         "channel", "youtube", "telegram", "https", "http", "www",
         "link", "page", "site", "list", "info", "news",
-        "photo", "video", "image", "group", "chat", "room",
+        "photo", "video", "image", "group", "chat", "room", "context",
         # ── Platform names (bare name without domain is too broad) ────────────
         "facebook", "instagram", "linkedin", "twitter", "tiktok",
         "pinterest", "snapchat", "reddit", "discord", "twitch",
@@ -72,6 +72,19 @@ _STOPWORDS: frozenset[str] = frozenset(
         "района", "города", "минска", "области", "флага",
         "надписью", "изображение", "символика", "атрибутика",
         "продукция", "материалов", "издания", "книга", "диск",
+        # Common conversational/function words that can appear in long titles
+        # but are far too broad to flag in ordinary group chat.
+        "будет", "были", "было", "быть", "ваша", "ваше", "ваши", "ведь",
+        "весь", "вместе", "вокруг", "вопрос", "время", "говорил", "группа",
+        "группе", "группу", "группы",
+        "грэм", "даже",
+        "дальше", "делать", "день", "должен", "другая", "другое", "другой",
+        "если", "есть", "здесь", "имеет", "какая", "какие", "какой", "когда",
+        "который", "может", "можно", "нему", "нужно", "очень", "перед", "после",
+        "один", "плиз", "почему", "понятно", "правда", "проект", "проекта",
+        "проблема", "просто", "против", "работает", "сейчас", "сначала", "слово", "снова", "собой",
+        "сообщение", "сразу", "также", "такой", "текст", "только", "тригернулся",
+        "через", "чтобы",
     }
 )
 
@@ -118,7 +131,10 @@ def _is_platform_domain(domain: str) -> bool:
             return True
     return False
 
-# Minimum char length for text-type tokens
+# Minimum char length for words that participate in multi-word text phrases.
+# Standalone text words are deliberately not stored: they are too broad for live
+# group moderation. Specific short identifiers are caught as URLs/handles; text
+# fallback is reserved for scoped multi-word material names.
 _MIN_TEXT_LEN = 4
 
 # Cyrillic character range for regex
@@ -223,6 +239,8 @@ def parse_cell_to_tokens(raw_text: str) -> list[tuple[str, str, str]]:
     remaining = text
 
     def add(token: str, ttype: str) -> None:
+        if ttype == "url" and _is_platform_domain(token.rstrip("/")):
+            return
         key = (token, ttype)
         if key not in seen and token:
             seen.add(key)
@@ -281,20 +299,12 @@ def parse_cell_to_tokens(raw_text: str) -> list[tuple[str, str, str]]:
         add(handle, "handle")
         remaining = remaining.replace(m.group(), " ", 1)
 
-    # ── 5. Plain text names (what remains after stripping URLs + handles) ────
-    # Latin words
-    for word in re.findall(r"\b[a-zA-Z]{%d,}\b" % _MIN_TEXT_LEN, remaining):
-        wl = word.lower()
-        if wl not in _STOPWORDS:
-            add(wl, "text")
-
-    # Cyrillic words
-    for word in re.findall(
-        r"\b[%s]{%d,}\b" % (_CYR, _MIN_TEXT_LEN), remaining
-    ):
-        wl = word.lower()
-        if wl not in _STOPWORDS:
-            add(wl, "text")
+    # ── 5. Plain text names ──────────────────────────────────────────────────
+    # Deliberately disabled for live Telegram moderation.  The source document
+    # contains many ordinary words inside titles/descriptions/legal metadata;
+    # turning those into text tokens produced false positives in normal chat.
+    # For precision, the bot only enforces concrete indicators: exact URLs,
+    # handles, and non-platform domains.
 
     return results
 

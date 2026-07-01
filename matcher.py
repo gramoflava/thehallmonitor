@@ -61,6 +61,15 @@ def _is_platform_domain(domain: str) -> bool:
         domain.endswith("." + platform) for platform in _PLATFORM_DOMAINS
     )
 
+
+def _is_bare_platform_url(norm: str) -> bool:
+    """Return True for platform host tokens without a specific path/query."""
+    norm = (norm or "").strip().lower().rstrip("/")
+    if not norm or "/" in norm or "?" in norm or "#" in norm:
+        return False
+    return _is_platform_domain(norm)
+
+
 def _prepare_url_scan_text(text: str) -> str:
     """Normalize URL-shaped text so spaced/zero-width links can be detected."""
     text = unicodedata.normalize("NFKC", text)
@@ -93,6 +102,31 @@ _WORD_RE = re.compile(
     r"\b(?:[a-zA-Z]{%d,}|[%s]{%d,})\b" % (_MIN_WORD_LEN, _CYR, _MIN_WORD_LEN)
 )
 
+# Runtime guard for already-populated databases: older updater runs may contain
+# overly broad single-word text tokens from long Russian titles.  Keep the bot
+# from warning on ordinary group chat until the DB is regenerated with parser.py's
+# stopword filter.
+try:
+    from parser import _STOPWORDS as _PARSER_STOPWORDS
+except Exception:  # pragma: no cover - defensive fallback for standalone use
+    _PARSER_STOPWORDS = frozenset()
+
+_TEXT_STOPWORDS: frozenset[str] = frozenset(_PARSER_STOPWORDS) | frozenset({
+    "context", "говорил", "группа", "группе", "группу", "группы", "грэм",
+    "должен", "здесь", "нему", "один", "проекта", "сначала", "сразу", "только",
+})
+
+def _is_broad_text_token(token: str) -> bool:
+    """Return True for DB text tokens too broad for live chat matching."""
+    normalized = (token or "").strip().lower()
+    if not normalized:
+        return True
+    if normalized in _TEXT_STOPWORDS:
+        return True
+    if " " not in normalized:
+        return True
+    return False
+
 
 @dataclass
 class MatchResult:
@@ -117,11 +151,14 @@ class Matcher:
     def load_from_db(self, db: object) -> None:
         """Load all token sets from a connected Database instance."""
         grouped = db.get_all_tokens_by_type()  # type: ignore[attr-defined]
-        self.urls = grouped["url"]
+        self.urls = {url for url in grouped["url"] if not _is_bare_platform_url(url)}
         self.domains = grouped["domain"]
         self.handles = grouped["handle"]
-        # Sort descending by length: longer names match before their substrings
-        self.texts = sorted(grouped["text"], key=len, reverse=True)
+        # Text matching is intentionally disabled for live group moderation.
+        # The public list's free-text fields are too noisy to distinguish
+        # prohibited material names from ordinary conversation with acceptable
+        # precision. Enforce only concrete indicators: URLs, handles, domains.
+        self.texts = []
         logger.info(
             "Matcher loaded: %d urls, %d domains, %d handles, %d text tokens",
             len(self.urls), len(self.domains),
@@ -202,25 +239,6 @@ class Matcher:
             handle = "@" + m.group(1).lower()
             if handle in self.handles:
                 add("handle", handle, m.group())
-
-        # ── 5. Text name matching ─────────────────────────────────────────────
-        # Extract all words ≥4 chars from the message (Latin + Cyrillic)
-        message_words = [m.group().lower() for m in _WORD_RE.finditer(text)]
-        message_word_set = set(message_words)
-
-        # Exact word match: the forbidden name must appear as a standalone word.
-        # Substring matching would generate too many false positives for
-        # short common words (e.g. "news", "world") that appear in book titles.
-        for forbidden_name in self.texts:
-            if forbidden_name in message_word_set:
-                add("text", forbidden_name, forbidden_name)
-                continue
-            # Also check if the forbidden name is a multi-word phrase —
-            # these are stored as space-joined tokens; check as substring
-            # of the original text (case-insensitive) only if the token
-            # contains a space (i.e. it's a phrase, not a single word).
-            if " " in forbidden_name and forbidden_name in text.lower():
-                add("text", forbidden_name, forbidden_name)
 
         return results
 

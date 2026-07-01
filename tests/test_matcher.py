@@ -12,6 +12,8 @@ def matcher():
         # URLs
         ("https://t.me/weedsmokers", "t.me/weedsmokers", "url"),
         ("https://t.me/some_banned", "t.me/some_banned", "url"),
+        ("https://youtube.com", "youtube.com", "url"),
+        ("https://facebook.com", "facebook.com", "url"),
         # Domains. Platform routing domains may appear in old DBs, but matcher
         # must not use them as blanket bans.
         ("t.me", "t.me", "domain"),
@@ -23,7 +25,25 @@ def matcher():
         # Text names
         ("Testchan channel", "testchan", "text"),
         ("Запрещено", "запрещено", "text"),
+        ("Scoped text phrase", "badactor network", "text"),
         ("Badactor", "badactor", "text"),
+        ("Common word from old DB", "говорил", "text"),
+        ("Common word from old DB", "проекта", "text"),
+        ("Common word from old DB", "должен", "text"),
+        ("Common word from old DB", "здесь", "text"),
+        ("Common word from old DB", "группа", "text"),
+        ("Common word from old DB", "группе", "text"),
+        ("Common word from old DB", "группу", "text"),
+        ("Common word from old DB", "группы", "text"),
+        ("Common word from old DB", "сразу", "text"),
+        ("Common word from old DB", "грэм", "text"),
+        ("Common word from old DB", "нему", "text"),
+        ("Common word from old DB", "сначала", "text"),
+        ("Common word from old DB", "только", "text"),
+        ("Common word from old DB", "один", "text"),
+        ("Common word from old DB", "context", "text"),
+        ("Short common word from old DB", "понятно", "text"),
+        ("Short common word from old DB", "правда", "text"),
     ])
     m = Matcher()
     m.load_from_db(db)
@@ -78,22 +98,24 @@ def test_youtube_domain_not_matched(matcher):
     assert not any(x.token_type == "domain" and x.token == "youtube.com" for x in r)
 
 
+def test_bare_platform_url_tokens_do_not_match(matcher):
+    assert matcher.check_message("Youtube.com") == []
+    assert matcher.check_message("https://youtube.com") == []
+    assert matcher.check_message("facebook.com") == []
+
+
 # ── Text name matching ────────────────────────────────────────────────────────
 
-def test_text_latin_case_insensitive(matcher):
-    r = matcher.check_message("Follow Testchan for news")
-    assert any(x.token_type == "text" and x.token == "testchan" for x in r)
+def test_single_word_text_tokens_are_ignored(matcher):
+    assert matcher.check_message("Follow Testchan for news") == []
 
 
 def test_text_cyrillic(matcher):
-    r = matcher.check_message("Подпишитесь на Запрещено")
-    assert any(x.token_type == "text" and x.token == "запрещено" for x in r)
+    assert matcher.check_message("Подпишитесь на Запрещено") == []
 
 
-def test_text_name_exact_word_match(matcher):
-    # "badactor" should match as an exact word
-    r = matcher.check_message("I watch badactor every day")
-    assert any(x.token_type == "text" and x.token == "badactor" for x in r)
+def test_text_phrase_tokens_are_ignored(matcher):
+    assert matcher.check_message("I watch Badactor Network every day") == []
 
 
 def test_text_name_no_substring_match(matcher):
@@ -106,6 +128,13 @@ def test_text_name_no_substring_match(matcher):
 
 def test_clean_message_no_match(matcher):
     assert matcher.check_message("Hello world, nothing to see here!") == []
+
+
+def test_common_russian_chat_words_from_old_db_do_not_match(matcher):
+    assert matcher.check_message(
+        "Грэм говорил про проекта, должен здесь в группу сразу к нему. "
+        "Сначала только один context. Правда, понятно."
+    ) == []
 
 
 def test_empty_string(matcher):
