@@ -135,7 +135,7 @@ nag the group on ordinary chat.
   - `@listed_channel1`
   - `@listed_channel_extra`
   - `@listed_channelо` (Cyrillic suffix)
-- Bare platform domains: `t.me`, `youtube.com`, `facebook.com`, `x.com`
+- Bare platform domains: `t.me`, `youtube.com`, `facebook.com`, `threads.com`, `x.com`
 - Unlisted platform URLs: `t.me/other_channel`, `youtube.com/watch?...`
 - Forwards where Telegram hides/removes origin metadata
 - Images/screenshots without visible text metadata; no OCR is performed

@@ -15,10 +15,12 @@ def matcher():
         ("https://youtube.com", "youtube.com", "url"),
         ("https://youtube.com/@listed_channel", "youtube.com/@listed_channel", "url"),
         ("https://facebook.com", "facebook.com", "url"),
+        ("https://threads.com", "threads.com", "url"),
         # Domains. Platform routing domains may appear in old DBs, but matcher
         # must not use them as blanket bans.
         ("t.me", "t.me", "domain"),
         ("youtube.com", "youtube.com", "domain"),
+        ("threads.com", "threads.com", "domain"),
         ("badsite.example", "badsite.example", "domain"),
         # Handles
         ("@weedsmokers raw", "@weedsmokers", "handle"),
@@ -131,6 +133,13 @@ def test_youtube_domain_not_matched(matcher):
     assert not any(x.token_type == "domain" and x.token == "youtube.com" for x in r)
 
 
+def test_threads_domain_not_matched(matcher):
+    # Threads is a platform: only specific listed profiles/posts should match,
+    # not every random threads.com URL because the bare domain appeared in DB.
+    r = matcher.check_message("https://www.threads.com/@serhii_borona/post/DabMf8RAGwW")
+    assert r == []
+
+
 def test_youtube_channel_url_token_also_matches_at_handle(matcher):
     r = matcher.check_message("Watch @listed_channel")
     assert any(x.token_type == "handle" and x.token == "@listed_channel" for x in r)
@@ -170,6 +179,7 @@ def test_bare_platform_url_tokens_do_not_match(matcher):
     assert matcher.check_message("Youtube.com") == []
     assert matcher.check_message("https://youtube.com") == []
     assert matcher.check_message("facebook.com") == []
+    assert matcher.check_message("threads.com") == []
 
 
 # ── Text name matching ────────────────────────────────────────────────────────

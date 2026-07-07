@@ -98,6 +98,7 @@ _PLATFORM_DOMAINS: frozenset[str] = frozenset({
     "youtube.com", "youtu.be",
     "facebook.com", "fb.com", "fb.me",
     "instagram.com",
+    "threads.com",
     "twitter.com", "x.com",
     "tiktok.com",
     "vk.com", "vkontakte.ru",

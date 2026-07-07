@@ -99,6 +99,13 @@ def test_cell_youtube_with_www():
     assert ("url", "youtube.com/c/testchannel") in tt
 
 
+def test_cell_threads_profile_does_not_store_bare_domain():
+    tokens = parse_cell_to_tokens("www.threads.com/@katolik_life")
+    tt = _types_tokens(tokens)
+    assert ("url", "threads.com/@katolik_life") in tt
+    assert ("domain", "threads.com") not in tt
+
+
 def test_cell_youtube_watch_does_not_create_watch_text_token():
     tokens = parse_cell_to_tokens("https://youtube.com/watch?v=dQw4w9WgXcQ")
     tt = _types_tokens(tokens)
