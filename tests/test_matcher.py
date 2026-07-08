@@ -165,14 +165,37 @@ def test_youtube_watch_url_clean_when_channel_unlisted(matcher):
     assert r == []
 
 
-def test_youtube_channel_html_extracts_handle_and_channel_url():
+def test_youtube_channel_html_extracts_owner_handle_only():
     from matcher import _youtube_channel_indicators_from_html
 
-    html = '{"canonicalBaseUrl":"/@listed_channel","browseId":"UCabcdefghijklmnopqrstuv"}'
+    html = (
+        '{"ownerProfileUrl":"https://www.youtube.com/@listed_channel",'
+        '"canonicalBaseUrl":"/@recommended_bad",'
+        '"browseId":"UCabcdefghijklmnopqrstuv"}'
+    )
     indicators = _youtube_channel_indicators_from_html(html)
     assert "@listed_channel" in indicators
     assert "youtube.com/@listed_channel" in indicators
-    assert "youtube.com/channel/ucabcdefghijklmnopqrstuv" in indicators
+    assert "@recommended_bad" not in indicators
+    assert "youtube.com/channel/ucabcdefghijklmnopqrstuv" not in indicators
+
+
+def test_youtube_oembed_extracts_author_url(monkeypatch):
+    from io import BytesIO
+    from matcher import _youtube_channel_indicators_from_oembed
+
+    class Response(BytesIO):
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return None
+
+    def fake_urlopen(req, timeout):
+        return Response(b'{"author_url":"https://www.youtube.com/@ezdets"}')
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    indicators = _youtube_channel_indicators_from_oembed("youtu.be/3xq6bpy-4bE")
+    assert indicators == {"youtube.com/@ezdets", "@ezdets"}
 
 
 def test_bare_platform_url_tokens_do_not_match(matcher):

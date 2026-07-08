@@ -9,11 +9,13 @@ Also works as a standalone CLI tool:
 from __future__ import annotations
 
 import logging
+import json
 import re
 import sys
 import time
 import unicodedata
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 
@@ -126,25 +128,24 @@ def _normalize_youtube_video_url_for_lookup(url: str) -> str:
 
 
 def _youtube_channel_indicators_from_html(html: str) -> set[str]:
-    """Extract concrete channel indicators from a YouTube watch page."""
+    """Extract owner channel indicators from a YouTube watch page.
+
+    Keep this deliberately narrow. A watch page contains recommendations,
+    comments, and other channel links; scraping every `canonicalBaseUrl` or
+    `browseId` turns unrelated suggested channels into false positives.
+    """
     indicators: set[str] = set()
     candidates: set[str] = set()
 
     for pattern in (
-        r'"canonicalBaseUrl"\s*:\s*"(?P<path>\\?/[^"\\]+)"',
         r'"ownerProfileUrl"\s*:\s*"(?P<url>https?://(?:www\.)?youtube\.com/[^"\\]+)"',
         r'<link[^>]+itemprop=["\']url["\'][^>]+href=["\'](?P<url>https?://(?:www\.)?youtube\.com/[^"\']+)["\']',
     ):
         for m in re.finditer(pattern, html):
-            value = m.groupdict().get("url") or m.groupdict().get("path") or ""
+            value = m.groupdict().get("url") or ""
             candidates.add(value.replace(r"\/", "/"))
 
-    for m in re.finditer(r'"browseId"\s*:\s*"(UC[a-zA-Z0-9_-]{20,})"', html):
-        candidates.add("https://www.youtube.com/channel/" + m.group(1))
-
     for candidate in candidates:
-        if candidate.startswith("/"):
-            candidate = "https://www.youtube.com" + candidate
         norm = normalize_url(candidate)
         if not norm:
             continue
@@ -152,6 +153,31 @@ def _youtube_channel_indicators_from_html(html: str) -> set[str]:
         handle = _youtube_url_to_handle(norm)
         if handle:
             indicators.add(handle)
+    return indicators
+
+
+def _youtube_channel_indicators_from_oembed(video_url: str) -> set[str]:
+    """Resolve a YouTube video to its author channel via YouTube oEmbed."""
+    oembed_url = (
+        "https://www.youtube.com/oembed?format=json&url="
+        + urllib.parse.quote("https://" + video_url, safe="")
+    )
+    req = urllib.request.Request(
+        oembed_url,
+        headers={"User-Agent": "Mozilla/5.0 (compatible; thehallmonitor/1.0)"},
+    )
+    with urllib.request.urlopen(req, timeout=4) as resp:
+        data = json.loads(resp.read(200_000).decode("utf-8", "ignore"))
+
+    author_url = str(data.get("author_url") or "")
+    if not author_url:
+        return set()
+
+    norm = normalize_url(author_url)
+    indicators = {norm}
+    handle = _youtube_url_to_handle(norm)
+    if handle:
+        indicators.add(handle)
     return indicators
 
 
@@ -166,21 +192,25 @@ def _resolve_youtube_channel_indicators(norm: str) -> set[str]:
         return set(cached[1])
 
     url = "https://" + norm
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": "Mozilla/5.0 (compatible; thehallmonitor/1.0)",
-            "Accept-Language": "en-US,en;q=0.8",
-        },
-    )
     try:
-        with urllib.request.urlopen(req, timeout=4) as resp:
-            body = resp.read(2_000_000).decode("utf-8", "ignore")
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        logger.warning("YouTube channel lookup failed for %s: %s", norm, exc)
-        indicators = set()
-    else:
-        indicators = _youtube_channel_indicators_from_html(body)
+        indicators = _youtube_channel_indicators_from_oembed(norm)
+    except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+        logger.warning("YouTube oEmbed lookup failed for %s: %s", norm, exc)
+        req = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": "Mozilla/5.0 (compatible; thehallmonitor/1.0)",
+                "Accept-Language": "en-US,en;q=0.8",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=4) as resp:
+                body = resp.read(2_000_000).decode("utf-8", "ignore")
+        except (urllib.error.URLError, TimeoutError, OSError) as exc2:
+            logger.warning("YouTube channel lookup failed for %s: %s", norm, exc2)
+            indicators = set()
+        else:
+            indicators = _youtube_channel_indicators_from_html(body)
 
     _YOUTUBE_CHANNEL_CACHE[norm] = (now, set(indicators))
     return indicators
