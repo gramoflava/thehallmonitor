@@ -20,6 +20,7 @@ import os
 import re
 import sys
 import tempfile
+import time
 from datetime import datetime, timezone
 
 from dotenv import load_dotenv
@@ -42,11 +43,42 @@ if not _SOURCE_PAGE or not _BASE_URL:
     )
 
 _DOWNLOAD_TIMEOUT = 180   # seconds
+_FETCH_RETRIES    = int(os.environ.get("FETCH_RETRIES", "3"))
+_FETCH_BACKOFF    = [int(x) for x in
+                     os.environ.get("FETCH_BACKOFF_SECONDS", "5,30,120").split(",")]
 _HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (compatible; thehallmonitor/1.0)"
     )
 }
+
+
+def _get_with_retry(url: str, **kwargs):
+    """
+    requests.get with retries for transient failures.
+
+    gov.by nameservers intermittently fail to resolve from foreign resolvers
+    (Errno -5 / SERVFAIL), and the host can also throttle or reset. A single
+    failed lookup used to fail the whole daily update; retry with backoff so
+    one DNS hiccup does not leave the list a day stale.
+    """
+    attempts = max(1, _FETCH_RETRIES)
+    last_exc: Exception | None = None
+    for attempt in range(attempts):
+        try:
+            return _requests.get(url, headers=_HEADERS, **kwargs)
+        except (_requests.exceptions.ConnectionError,
+                _requests.exceptions.Timeout) as exc:
+            last_exc = exc
+            if attempt == attempts - 1:
+                break
+            delay = _FETCH_BACKOFF[min(attempt, len(_FETCH_BACKOFF) - 1)]
+            logger.warning(
+                "Fetch failed (attempt %d/%d): %s — retrying in %ds",
+                attempt + 1, attempts, exc, delay,
+            )
+            time.sleep(delay)
+    raise last_exc  # type: ignore[misc]
 
 
 # ── Fetch logic ───────────────────────────────────────────────────────────────
@@ -58,7 +90,7 @@ def fetch_doc_url() -> str:
     Raises RuntimeError if no link is found.
     """
     logger.info("Fetching index page: %s", _SOURCE_PAGE)
-    resp = _requests.get(_SOURCE_PAGE, headers=_HEADERS, timeout=30)
+    resp = _get_with_retry(_SOURCE_PAGE, timeout=30)
     resp.raise_for_status()
     html = resp.text
 
@@ -83,8 +115,8 @@ def download_doc(url: str, dest_path: str) -> str:
     logger.info("Downloading %s -> %s", url, dest_path)
     sha256 = hashlib.sha256()
     total = 0
-    with _requests.get(
-        url, headers=_HEADERS, stream=True, timeout=_DOWNLOAD_TIMEOUT
+    with _get_with_retry(
+        url, stream=True, timeout=_DOWNLOAD_TIMEOUT
     ) as resp:
         resp.raise_for_status()
         with open(dest_path, "wb") as f:

@@ -312,6 +312,10 @@ def parse_cell_to_tokens(raw_text: str) -> list[tuple[str, str, str]]:
 
 # ── .doc → .docx conversion ──────────────────────────────────────────────────
 
+# Conversion can be slow for very large documents (the Republican list is
+# ~12 MB / 245 pages and needs ~2 min on a small VPS). Configurable via env.
+_DOCX_CONVERT_TIMEOUT = int(os.environ.get("DOCX_CONVERT_TIMEOUT", "600"))
+
 
 def _convert_with_abiword(doc_path: str, outdir: str) -> str:
     """
@@ -325,7 +329,8 @@ def _convert_with_abiword(doc_path: str, outdir: str) -> str:
     docx_path = os.path.join(outdir, stem + ".docx")
     cmd = ["abiword", "--to=docx", f"--to-name={docx_path}", doc_path]
     logger.info("abiword: %s", " ".join(cmd))
-    result = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    result = subprocess.run(cmd, capture_output=True, text=True,
+                            timeout=_DOCX_CONVERT_TIMEOUT)
     if result.returncode != 0:
         raise RuntimeError(
             f"abiword exited {result.returncode}: {result.stderr[:600]}"
@@ -366,7 +371,8 @@ def _convert_with_libreoffice(doc_path: str, outdir: str) -> str:
         "--convert-to", "docx:MS Word 2007 XML", "--outdir", outdir, doc_path,
     ]
     logger.info("LibreOffice: %s", " ".join(cmd))
-    result = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+    result = subprocess.run(cmd, capture_output=True, text=True,
+                            timeout=_DOCX_CONVERT_TIMEOUT + 60)
     if result.returncode != 0:
         raise RuntimeError(
             f"LibreOffice exited {result.returncode}: {result.stderr[:600]}"
@@ -442,7 +448,7 @@ def _extract_lines_via_antiword(doc_path: str) -> list[str]:
     result = subprocess.run(
         ["antiword", "-m", "UTF-8.txt", doc_path],
         capture_output=True,
-        timeout=120,
+        timeout=_DOCX_CONVERT_TIMEOUT,
         env=dict(os.environ, ANTIWORDHOME=antiword_home),
     )
     text = result.stdout.decode("utf-8", errors="replace")
