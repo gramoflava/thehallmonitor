@@ -16,7 +16,8 @@ Cleanup (react / reply modes):
   • User edits their message to remove violation → bot removes its reaction/reply
   • User reacts to the bot's warning → bot checks if original still exists:
       - If original is gone (was deleted) → bot removes the warning
-      - If original still exists → warning stays (user should edit it clean instead)
+      - If original exists and is now clean → bot removes the warning
+      - If original still violates or cannot be checked → warning stays
 
 Setup:
     cp .env.example .env
@@ -407,52 +408,37 @@ async def handle_reaction_on_warning(
     if original_msg_id is None:
         return  # Not one of our warning messages
 
-    # Probe whether the original message still exists by attempting to forward it
-    # to the same chat. If it raises MESSAGE_NOT_FOUND the message is gone.
-    # We use copy_message (silent) so it doesn't show — then delete the copy.
-    original_gone = False
-    original_clean = False
+    # Forward returns fresh content; copy_message returns only a MessageId.
+    probe = None
     try:
-        copy = await context.bot.copy_message(
-            chat_id=chat_id,
-            from_chat_id=chat_id,
-            message_id=original_msg_id,
-            disable_notification=True,
+        probe = await context.bot.forward_message(
+            chat_id=chat_id, from_chat_id=chat_id,
+            message_id=original_msg_id, disable_notification=True,
         )
-        # Message exists — check if it still violates
-        # We can't read the text back from copy_message; use the copy's message_id
-        # to retrieve content via forward_origin is not available here.
-        # Instead, delete the copy and re-check via stored content — but we don't
-        # store content. So just delete copy and treat as "still there, unknown
-        # content" → keep warning unless we can verify it's clean.
-        await context.bot.delete_message(chat_id, copy.message_id)
-        # Message still exists; we cannot re-read its text via copy_message.
-        # Fall back: keep the warning (user can edit their message to clear it).
-        logger.info(
-            "Reaction on warning %d in chat=%d: original %d still exists, keeping warning.",
-            warning_msg_id, chat_id, original_msg_id,
-        )
-        return
+        content = _extract_content(probe)
+        if content and await _check_content(content):
+            logger.info("Original %d still violates; keeping warning %d", original_msg_id, warning_msg_id)
+            return
     except BadRequest as exc:
-        if "message to copy not found" in str(exc).lower() or \
-           "message not found" in str(exc).lower():
-            original_gone = True
-        else:
-            # Unexpected error (e.g. no permission) — treat as gone to avoid stale warning
-            logger.warning(
-                "Unexpected error probing original %d in chat=%d: %s",
-                original_msg_id, chat_id, exc,
-            )
-            original_gone = True
-
-    if not original_gone:
+        detail = str(exc).lower()
+        if "message to forward not found" not in detail and "message not found" not in detail:
+            logger.warning("Cannot recheck original %d; keeping warning: %s", original_msg_id, exc)
+            return
+    except TelegramError as exc:
+        logger.warning("Cannot recheck original %d; keeping warning: %s", original_msg_id, exc)
         return
+    finally:
+        if probe is not None:
+            try:
+                await context.bot.delete_message(chat_id, probe.message_id)
+            except TelegramError as exc:
+                logger.warning("Could not delete probe %d: %s", probe.message_id, exc)
 
-    _remove_warning(chat_id, original_msg_id)
     try:
         await context.bot.delete_message(chat_id, warning_msg_id)
+        _remove_warning(chat_id, original_msg_id)
         logger.info(
-            "Warning %d deleted in chat=%d — original %d was deleted by user.",
+            "Warning %d deleted in chat=%d — original %d is gone or clean.",
             warning_msg_id, chat_id, original_msg_id,
         )
     except (BadRequest, TelegramError) as exc:
@@ -710,7 +696,7 @@ def main() -> None:
 
     # All non-command group messages
     app.add_handler(
-        MessageHandler(group_filter & ~filters.COMMAND, handle_new_message)
+        MessageHandler(filters.UpdateType.MESSAGE & group_filter & ~filters.COMMAND, handle_new_message)
     )
 
     # Edited messages in groups
